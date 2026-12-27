@@ -479,8 +479,8 @@ static void init_harm_weights() {
         weight(h) = 1;
     }
     for (h = 5; h <= harm_size; h++) {
-        a = sqrt(h/(h-1))*(h-1);
-        b = sqrt((h+1)/h)*h;
+        a = sqrt((double)h/(h-1))*(h-1);
+        b = sqrt((double)(h+1)/h)*h;
         weight(h) = log10(b/a)/THIRD_OCTAVE_UP_LOG10;
     }
 }
