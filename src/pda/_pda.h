@@ -35,6 +35,14 @@ typedef struct partial_t {
 	double mag;
 } Partial;
 
+/* spectral peak, used only by the noise-aware detection and the confidence */
+typedef struct peak_t {
+	unsigned short bin;
+	double         frq;   /* interpolated frequency, in bins */
+	double         level; /* interpolated power, in dB (arbitrary reference) */
+	double         snr;   /* level above the local noise floor, in dB */
+} Peak;
+
 typedef enum {PARTIAL, REFERENCE} HarmonicType;
 
 typedef struct harmonic_t {
@@ -79,6 +87,20 @@ const static double QUARTER_TONE_UP   = 1.02930223664349;
 const static double QUARTER_TONE_DOWN = 0.971531941153606;
 const static double C8_FREQ = 4186.0090448096; /* freq. (Hz) of grand piano highest note */
 const static double MIN_EXPECTED_F0_LOWER_BOUND = 20; /* minimum audible frequency */
+
+/* noise floor constants */
+#define NUM_NOISE_BANDS 28
+#define MAX_NOISE_SAMPLES 100 /* per band */
+const static double NOISE_FIRST_CENTER = 3;        /* center of the lowest band, in bins */
+const static double NOISE_BAND_RATIO = 1.41;       /* each band spans at least half an octave */
+const static double NOISE_MIN_HALF_WIDTH = 24;     /* and at least this many bins, to each side */
+const static double NOISE_MIN_POWER = 1e-3;        /* avoids log(0) in digital silence */
+
+/* confidence constants */
+const static double CONF_MIN_SNR = 10;             /* weaker peaks do not count as harmonics, in dB */
+const static double CONF_MAX_REL_DEVIATION = 0.03; /* from the exact harmonic, relative to it */
+const static double CONF_MAX_DEVIATION = 0.25;     /* from the exact harmonic, relative to F0 */
+const static short  CONF_HALF_WIDTH = 2;           /* half width of the Hann main lobe, in bins */
 
 /* other constants */
 #define NULL_PARTIAL_FREQ 0.123456789

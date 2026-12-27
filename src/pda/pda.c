@@ -19,6 +19,14 @@ static Complex *packed, *unpacked;
 static double max_peak_power_adjustment;
 static double pow_threshold, min_abs_power;
 
+/* Noise-related variables, used only by the noise-aware detection and the confidence */
+
+static unsigned short noise_first_bin[NUM_NOISE_BANDS], noise_end_bin[NUM_NOISE_BANDS];
+static double noise_floor[NUM_NOISE_BANDS], noise_log_step;
+static double silence_level;
+static Peak *peaks;
+static unsigned short num_peaks;
+
 /* PDA-related variables */
 
 static PDA_Parameters params;
@@ -435,6 +443,172 @@ static void extract_partials() {
 	}
     }
     if (actual_partials) highest_frq = partial(actual_partials).frq;
+}
+
+/********************************************************************************************/
+/* INIT_NOISE_BANDS                                                                         */
+/********************************************************************************************/
+/* The noise floor is estimated in overlapping bands, whose centers are equally spaced in log
+ * frequency. */
+static void init_noise_bands() {
+    unsigned short b;
+    double center;
+    int first, end;
+
+    noise_log_step = log((spec_size-3) / NOISE_FIRST_CENTER) / (NUM_NOISE_BANDS - 1);
+
+    for (b = 0; b < NUM_NOISE_BANDS; b++) {
+        center = NOISE_FIRST_CENTER * exp(b * noise_log_step);
+        first = min(center / NOISE_BAND_RATIO, center - NOISE_MIN_HALF_WIDTH);
+        end = max(center * NOISE_BAND_RATIO, center + NOISE_MIN_HALF_WIDTH);
+        if (first < 2) { /* shift the band, so as to preserve its width */
+            end += 2 - first;
+            first = 2;
+        }
+        noise_first_bin[b] = first;
+        noise_end_bin[b] = min(end, spec_size-2);
+    }
+}
+
+/********************************************************************************************/
+/* IS_LOCAL_MAX                                                                             */
+/********************************************************************************************/
+static Boolean is_local_max(const unsigned short i) {
+    return pow_spec[i] >= pow_spec[i-1] && pow_spec[i] > pow_spec[i+1] ? TRUE : FALSE;
+}
+
+/********************************************************************************************/
+/* COMPARE_DOUBLES                                                                          */
+/********************************************************************************************/
+static int compare_doubles(const void* a, const void* b) {
+    const double x = *(const double*)a, y = *(const double*)b;
+    return (x > y) - (x < y);
+}
+
+/********************************************************************************************/
+/* ESTIMATE_NOISE_FLOOR                                                                     */
+/********************************************************************************************/
+/* The noise floor of each band is the median power of its bins that are not local maxima. */
+static void estimate_noise_floor() {
+    double samples[MAX_NOISE_SAMPLES], median;
+    unsigned short b, i, step, n;
+
+    for (b = 0; b < NUM_NOISE_BANDS; b++) {
+        /* wide bands are subsampled, which is enough for the median */
+        step = (noise_end_bin[b] - noise_first_bin[b]) / MAX_NOISE_SAMPLES + 1;
+        n = 0;
+        for (i = noise_first_bin[b]; i < noise_end_bin[b]; i += step) {
+            if (!is_local_max(i)) {
+                assert(n < MAX_NOISE_SAMPLES);
+                samples[n++] = pow_spec[i];
+            }
+        }
+        qsort(samples, n, sizeof(double), compare_doubles);
+        median = n ? samples[n/2] : 0;
+        noise_floor[b] = 10*log10(median/hann_pow_spec(0) + NOISE_MIN_POWER);
+    }
+}
+
+/********************************************************************************************/
+/* NOISE_FLOOR_AT                                                                           */
+/********************************************************************************************/
+static double noise_floor_at(const unsigned short bin) {
+    const double pos = log(max(bin, NOISE_FIRST_CENTER) / NOISE_FIRST_CENTER) / noise_log_step;
+    const unsigned short b = min(floor(pos), NUM_NOISE_BANDS-2);
+
+    return noise_floor[b] + (pos - b) * (noise_floor[b+1] - noise_floor[b]);
+}
+
+/********************************************************************************************/
+/* FIND_PEAKS                                                                               */
+/********************************************************************************************/
+/* finds every spectral peak, regardless of its level, and its signal-to-noise ratio */
+static void find_peaks() {
+    unsigned short i;
+    double delta_frq;
+
+    estimate_noise_floor();
+
+    num_peaks = 0;
+    for (i = 1; i < spec_size-1; i++) {
+        if (is_local_max(i)) {
+            delta_frq = grandke(pow_spec[i-1], pow_spec[i], pow_spec[i+1]);
+            if (delta_frq >= -MAX_PEAK_FREQ_ADJUSTMENT && delta_frq < MAX_PEAK_FREQ_ADJUSTMENT) {
+                peaks[num_peaks].bin = i;
+                peaks[num_peaks].frq = i + delta_frq;
+                peaks[num_peaks].level = 10*log10(pow_spec[i]/hann_pow_spec(delta_frq));
+                peaks[num_peaks].snr = peaks[num_peaks].level - noise_floor_at(i);
+                ++num_peaks;
+            }
+        }
+    }
+}
+
+/********************************************************************************************/
+/* EXTRACT_PARTIALS_NOISE_AWARE                                                             */
+/********************************************************************************************/
+/* alternative to extract_partials(), see noise_aware in pda.h */
+static void extract_partials_noise_aware() {
+    unsigned short i;
+    double max_level, drop;
+
+    strongest = NULL;
+    actual_partials = 0;
+
+    find_peaks();
+    if (!num_peaks) return;
+
+    max_level = peaks[0].level;
+    for (i = 1; i < num_peaks; i++) {
+        max_level = max(max_level, peaks[i].level);
+    }
+    if (max_level <= silence_level) return;
+
+    for (i = 0; i < num_peaks; i++) {
+        drop = max_level - peaks[i].level;
+        if (drop < params.max_level_drop
+            && (peaks[i].snr >= params.min_snr || drop <= params.snr_exempt_drop))
+        {
+            ++actual_partials;
+            partial(actual_partials).mag = params.max_level_drop - drop;
+            partial(actual_partials).frq = peaks[i].frq;
+            if (!strongest || partial(actual_partials).mag > strongest->mag) {
+                strongest = &partial(actual_partials);
+            }
+        }
+    }
+    highest_frq = partial(actual_partials).frq;
+}
+
+/********************************************************************************************/
+/* HARM_TO_RESIDUAL                                                                         */
+/********************************************************************************************/
+/* Power of the harmonics of f0 (in bins) divided by the remaining power, in dB.
+ * It depends on find_peaks() having been called for the current frame. */
+static double harm_to_residual(const double f0) {
+    double total = 0, harmonic = 0, ratio, harm, deviation;
+    int i, bin, last, next_bin = 1; /* next_bin: first one not yet counted */
+
+    for (bin = 1; bin < spec_size-1; bin++) {
+        total += pow_spec[bin];
+    }
+    for (i = 0; i < num_peaks; i++) {
+        ratio = peaks[i].frq / f0;
+        harm = floor(ratio + 0.5);
+        deviation = fabs(ratio - harm);
+        if (harm >= 1 && deviation <= CONF_MAX_REL_DEVIATION * harm
+            && deviation <= CONF_MAX_DEVIATION && peaks[i].snr >= CONF_MIN_SNR)
+        {
+            /* neighbouring harmonics of a low F0 may overlap */
+            last = min(peaks[i].bin + CONF_HALF_WIDTH, spec_size-2);
+            for (bin = max(peaks[i].bin - CONF_HALF_WIDTH, next_bin); bin <= last; bin++) {
+                harmonic += pow_spec[bin];
+            }
+            next_bin = last + 1;
+        }
+    }
+    /* adding 1, which is negligible, avoids both log(0) and division by zero */
+    return 10*log10((harmonic + 1) / (max(total - harmonic, 0) + 1));
 }
 
 /********************************************************************************************/
@@ -966,6 +1140,10 @@ void set_default_values(PDA_Parameters *p) {
     p->bit_depth       = DEFAULT_BIT_DEPTH;
     p->min_expected_f0 = 0; /* will be set to freq. resolution by prepare_pda  */
     p->max_expected_f0 = 0; /* will be set to Nyquist freq. by prepare_pda     */
+    p->noise_aware     = DEFAULT_NOISE_AWARE;
+    p->max_level_drop  = DEFAULT_MAX_LEVEL_DROP;
+    p->min_snr         = DEFAULT_MIN_SNR;
+    p->snr_exempt_drop = DEFAULT_SNR_EXEMPT_DROP;
 }
 
 /********************************************************************************************/
@@ -1041,6 +1219,10 @@ unsigned char prepare_pda(const PDA_Parameters* args) {
         return fatal_error_prep(err_msg);
     }
     
+    if (params.noise_aware && (params.max_level_drop <= 0 || params.min_snr < 0 || params.snr_exempt_drop < 0)) {
+        return fatal_error_prep("max_level_drop must be positive, min_snr and snr_exempt_drop cannot be negative");
+    }
+
     /* From here on, every parameter is supposed valid and no error should ocurr. */
 
     /* expected F0 range in bins, instead of Hertz */
@@ -1055,7 +1237,13 @@ unsigned char prepare_pda(const PDA_Parameters* args) {
     pow_spec = (double*)emalloc(spec_size * sizeof(double));
     partials = (Partial*)emalloc((spec_size/2 + NUM_SLACK_POS)*sizeof(Partial));
 
+    peaks = (Peak*)emalloc(spec_size/2 * sizeof(Peak)); /* two local maxima are never adjacent */
+
     setup_dynamic_range(params.dynamic_range);
+
+    init_noise_bands();
+    /* a sinusoid with an amplitude of half a quantization step, which would be rounded to zero */
+    silence_level = 20*log10(params.frame_len / 4.0);
 
     prepare_real_fft_power();
 
@@ -1083,6 +1271,7 @@ void finalize_pda() {
 	if (properly_prepared) {
 	    finalize_real_fft_power();
 	
+	    free(peaks);
 	    free(partials);
 	    free(pow_spec);
 	    free(tapered);
@@ -1131,7 +1320,11 @@ double pda_prom_wahm(const int frame[], double* prom, double* wahm) {
 
     apply_window(frame);
     compute_power_spec();
-    extract_partials();
+    if (params.noise_aware) {
+        extract_partials_noise_aware();
+    } else {
+        extract_partials();
+    }
 #endif /* UNIT_TESTING */
     create_actual_candidates();
     
@@ -1160,4 +1353,21 @@ double pda_prom_wahm(const int frame[], double* prom, double* wahm) {
     if (prom) *prom = candidate(winner_cand).prom;
     if (wahm) *wahm = candidate(winner_cand).wahm;
     return refined_cand_freq(winner_cand) * params.sample_rate / params.frame_len;
+}
+
+/********************************************************************************************/
+/* PDA_CONFIDENCE                                                                           */
+/********************************************************************************************/
+double pda_confidence(const int frame[], double* confidence) {
+    const double f0 = pda(frame);
+
+    if (confidence) {
+        if (f0 > 0) {
+            if (!params.noise_aware) find_peaks(); /* otherwise, already done */
+            *confidence = harm_to_residual(f0 * params.frame_len / params.sample_rate);
+        } else {
+            *confidence = -HUGE_VAL;
+        }
+    }
+    return f0;
 }

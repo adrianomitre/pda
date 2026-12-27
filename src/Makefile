@@ -2,19 +2,20 @@ CC=gcc
 CCFLAGS=-c -Wall -ansi -lm
 LDFLAGS=-lm
 
-TARGET=example
-MAIN=$(addsuffix .o, $(TARGET))
+TARGETS=example example_confidence
+MAINS=$(addsuffix .o, $(TARGETS))
 SOURCES=pda/pda.c
-OBJ=$(SOURCES:.c=.o) $(MAIN)
+LIB_OBJ=$(SOURCES:.c=.o)
+OBJ=$(LIB_OBJ) $(MAINS)
 DEPS=pda/pda.h pda/_pda.h
 
-all: $(TARGET)
+all: $(TARGETS)
 
-$(TARGET): $(OBJ)
-	$(CC) $(OBJ) -o $@ $(LDFLAGS)
+$(TARGETS): %: %.o $(LIB_OBJ)
+	$(CC) $^ -o $@ $(LDFLAGS)
 
 $(OBJ): %.o : %.c $(DEPS)
 	$(CC) -c -o $@ $< $(CCFLAGS)
 
 clean:
-	rm -f $(TARGET) $(OBJ)
+	rm -f $(TARGETS) $(OBJ)
