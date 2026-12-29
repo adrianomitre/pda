@@ -2,7 +2,7 @@ CC=gcc
 CCFLAGS=-c -Wall -ansi -lm
 LDFLAGS=-lm
 
-TARGETS=example example_confidence
+TARGETS=example example_confidence example_candidates
 MAINS=$(addsuffix .o, $(TARGETS))
 SOURCES=pda/pda.c
 LIB_OBJ=$(SOURCES:.c=.o)
