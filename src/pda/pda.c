@@ -1309,9 +1309,11 @@ double pda_wahm(const int frame[], double* wahm) {
 }
 
 /********************************************************************************************/
-/* PDA_PROM_WAHM                                                                            */
+/* FIND_WINNER                                                                              */
 /********************************************************************************************/
-double pda_prom_wahm(const int frame[], double* prom, double* wahm) {
+/* Analyses the frame, leaving every candidate from first_active_cand to last_active_cand
+ * computed. Returns the index of the winner, or 0 if there are no candidates. */
+static unsigned short find_winner(const int frame[]) {
     unsigned short i, max_prom_cand, winner_cand;
     double min_abs_prom;
     
@@ -1328,11 +1330,7 @@ double pda_prom_wahm(const int frame[], double* prom, double* wahm) {
 #endif /* UNIT_TESTING */
     create_actual_candidates();
     
-    if (last_active_cand == 0) { /* no valid candidates */
-        if (prom) *prom = 0;
-        if (wahm) *wahm = 0;
-        return 0;
-    }
+    if (last_active_cand == 0) return 0; /* no valid candidates */
 
     collect_series();
     compute_proms_and_wahms();
@@ -1349,6 +1347,20 @@ double pda_prom_wahm(const int frame[], double* prom, double* wahm) {
         if (candidate(i).prom >= min_abs_prom && candidate(i).wahm > candidate(winner_cand).wahm) {
             winner_cand = i;
         }
+    }
+    return winner_cand;
+}
+
+/********************************************************************************************/
+/* PDA_PROM_WAHM                                                                            */
+/********************************************************************************************/
+double pda_prom_wahm(const int frame[], double* prom, double* wahm) {
+    const unsigned short winner_cand = find_winner(frame);
+
+    if (winner_cand == 0) {
+        if (prom) *prom = 0;
+        if (wahm) *wahm = 0;
+        return 0;
     }
     if (prom) *prom = candidate(winner_cand).prom;
     if (wahm) *wahm = candidate(winner_cand).wahm;
@@ -1370,4 +1382,54 @@ double pda_confidence(const int frame[], double* confidence) {
         }
     }
     return f0;
+}
+
+/********************************************************************************************/
+/* EXPORT_CANDIDATE                                                                         */
+/********************************************************************************************/
+static PDA_Candidate export_candidate(const unsigned short c) {
+    PDA_Candidate cand;
+
+    cand.f0 = refined_cand_freq(c) * params.sample_rate / params.frame_len;
+    cand.prom = candidate(c).prom;
+    cand.wahm = candidate(c).wahm;
+    cand.confidence = 0; /* set by pda_candidates(), only for those returned */
+    return cand;
+}
+
+/********************************************************************************************/
+/* PDA_CANDIDATES                                                                           */
+/********************************************************************************************/
+unsigned short pda_candidates(const int frame[], PDA_Candidate cands[], const unsigned short max_cands) {
+    const unsigned short winner_cand = find_winner(frame);
+    unsigned short i, pos, n;
+    PDA_Candidate cand;
+
+    if (winner_cand == 0 || max_cands == 0) return 0;
+    assert(cands != NULL);
+
+    cands[0] = export_candidate(winner_cand);
+    n = 1;
+    for (i = first_active_cand; i <= last_active_cand; ++i) {
+        if (i == winner_cand) continue;
+        cand = export_candidate(i);
+        /* insertion sort of all but the winner; when full, the least prominent is dropped */
+        if (n < max_cands) {
+            pos = n++;
+        } else if (n > 1 && cands[n-1].prom < cand.prom) {
+            pos = n - 1;
+        } else {
+            continue;
+        }
+        for (; pos > 1 && cands[pos-1].prom < cand.prom; --pos) {
+            cands[pos] = cands[pos-1];
+        }
+        cands[pos] = cand;
+    }
+
+    if (!params.noise_aware) find_peaks(); /* otherwise, already done */
+    for (i = 0; i < n; ++i) {
+        cands[i].confidence = harm_to_residual(cands[i].f0 * params.frame_len / params.sample_rate);
+    }
+    return n;
 }

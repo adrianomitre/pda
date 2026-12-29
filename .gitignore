@@ -1,3 +1,4 @@
 **.o
 src/example
 src/example_confidence
+src/example_candidates

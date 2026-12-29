@@ -25,6 +25,14 @@ struct pda_parameters_t {
 	double         snr_exempt_drop; /* in dB */
 };
 
+/* F0 candidate of a frame, see pda_candidates() */
+typedef struct pda_candidate_t {
+	double f0;         /* in Hertz, refined in the same way as the one returned by pda() */
+	double prom;       /* prominence (Eq. 8) */
+	double wahm;       /* weighted average harmonic magnitude (Eq. 13) */
+	double confidence; /* as in pda_confidence(), for this F0 */
+} PDA_Candidate;
+
 /* default values for PDA_Parameters fields */
 const static unsigned short DEFAULT_FRAME_LEN       = 1024;
 const static unsigned short DEFAULT_SAMPLE_RATE     = 44100;
@@ -53,6 +61,18 @@ extern double pda_prom_wahm(const int[] /* frame */, double* /* prom */, double*
  * cutoff. With noise_aware set, at 44.1 kHz, about 5 dB works for 4096-sample frames and
  * about 10 dB for 2048. Other settings need their own cutoff. */
 extern double pda_confidence(const int[] /* frame */, double* /* confidence */);
+/* Gives not only the winner, but every F0 candidate of the frame. Fills the array with up to
+ * max_cands candidates and returns how many there are, which is 0 when no F0 is found.
+ * The first is the winner, i.e., the one the other functions return. The others follow by
+ * descending prominence. An array of max_submult elements is always enough for all of them.
+ *
+ * As in the paper, the candidates are the submultiples of the frequency of the strongest
+ * partial. Thus, a note is a candidate only if the strongest partial is one of its harmonics.
+ * Conversely, any tone yields candidates below it, such as an octave down. Their
+ * prominence and confidence may match those of the winner. Their wahm tells them apart, since
+ * it is usually much lower, due to the missing harmonics. */
+extern unsigned short pda_candidates(const int[] /* frame */, PDA_Candidate[] /* cands */,
+                                     const unsigned short /* max_cands */);
 extern void finalize_pda();
 
 #endif /*MITRE_PDA_H_*/
